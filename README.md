@@ -50,10 +50,14 @@ Packa upp mappen `gpu-profiling` till `%USERPROFILE%\.claude\skills\gpu-profilin
 Skriptet går också att köra direkt:
 
 ```bat
+python pix_report.py summary frame.wpix --budget-ms 16.67
+python pix_report.py diff before.wpix after.wpix
 python pix_report.py summary frame.csv --budget-ms 16.67
 python pix_report.py summary index.sqlite --depth 3 --queue compute
 python pix_report.py diff before.csv after.csv
 ```
+
+En `.wpix` exporteras automatiskt med pixtool (senaste PIX-installationen hittas själv, annars `--pixtool` eller miljövariabeln `PIXTOOL`). Exporten sparas som `<capture>.events.csv` bredvid filen och återanvänds nästa gång; `--refresh` tvingar ny export. Exporten spelar upp capturen på GPU:n, så det tar en stund och kräver samma GPU/drivrutin som capturen helst. Hittar den ingen GPU-tid: kör `pixtool open-capture X.wpix list-counters` och skicka rätt räknare med `--pix-counters`.
 
 Logg och rapporter hamnar i `profiling/` i repot.
 

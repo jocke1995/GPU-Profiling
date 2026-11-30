@@ -64,8 +64,10 @@ the relevant numbers or a screenshot.
 
 ### 3. Build the report
 ```
-python <skill>/scripts/pix_report.py summary <events.csv|index.sqlite> --budget-ms <budget> > profiling/reports/<date>-<label>.md
+python <skill>/scripts/pix_report.py summary <capture.wpix|events.csv|index.sqlite> --budget-ms <budget> > profiling/reports/<date>-<label>.md
 ```
+A `.wpix` is exported via pixtool automatically (cached as `<capture>.events.csv`; `--refresh`
+to redo, `--pix-counters` if no GPU duration column appears, `--pixtool` if PIX isn't found).
 Useful flags: `--depth N`, `--min-pct P`, `--top N`, `--queue compute`, `--format json`,
 `--duration-col "<exact name>"` (if auto-detection picks the wrong column), `--unit ns|us|ms`.
 Check the header lines first: if the duration column or hierarchy detection is wrong, fix with
@@ -89,7 +91,7 @@ For the top 3-5 passes by inclusive time:
 ### 5. Experiment and verify
 One change at a time. Recapture the *same* scene under the same conditions, then:
 ```
-python <skill>/scripts/pix_report.py diff before.csv after.csv --depth 3
+python <skill>/scripts/pix_report.py diff before.wpix after.wpix --depth 3
 ```
 Treat changes under ~2-3% (or within run-to-run noise - capture twice to know it) as noise.
 Log every experiment in NOTES.md:

@@ -3,6 +3,8 @@
 pix_report.py - turn a PIX GPU capture event list into a profiling report.
 
 Inputs (pick one per capture):
+  * a PIX GPU capture (.wpix) - exported automatically with pixtool (Windows + PIX required);
+    the export is cached as <capture>.events.csv next to the .wpix
   * a CSV written by `pixtool open-capture X.wpix save-event-list out.csv --counters=...`
     (or by pix-mcp's pix_save_event_list)
   * the SQLite index built by pix-mcp's pix_index_events
@@ -14,6 +16,8 @@ Modes:
 Only the Python standard library is used.
 
 Examples:
+  python pix_report.py summary frame.wpix --budget-ms 16.67
+  python pix_report.py diff before.wpix after.wpix
   python pix_report.py summary frame.csv --budget-ms 16.67
   python pix_report.py summary index.sqlite --depth 3 --min-pct 1
   python pix_report.py diff before.csv after.csv
@@ -346,7 +350,80 @@ def load_sqlite(path: str, unit: str | None, dur_col: str | None):
     return root, events, info
 
 
-def load(path, unit, dur_col):
+# --------------------------------------------------------------------------- .wpix via pixtool
+
+# Counter selections tried in order until the exported CSV has a duration column.
+# None = pixtool's default columns. Override with --pix-counters.
+DEFAULT_COUNTER_ATTEMPTS = ["*Duration*,*Start*", "*", None]
+
+
+def find_pixtool(explicit: str | None) -> str:
+    cands = [explicit, os.environ.get("PIXTOOL"), os.environ.get("PIX_MCP_PIXTOOL")]
+    for c in cands:
+        if c and os.path.isfile(c):
+            return c
+    import glob
+    import shutil
+    on_path = shutil.which("pixtool") or shutil.which("pixtool.exe")
+    if on_path:
+        return on_path
+    roots = [os.environ.get("ProgramFiles", r"C:\Program Files"), r"C:\Program Files"]
+    found = []
+    for r in roots:
+        found += glob.glob(os.path.join(r, "Microsoft PIX", "*", "pixtool.exe"))
+    if found:
+        # newest version folder (names like 2603.25) sort naturally by numeric parts
+        def ver(p):
+            return [int(x) for x in re.findall(r"\d+", os.path.basename(os.path.dirname(p)))]
+        return sorted(set(found), key=ver)[-1]
+    sys.exit("Could not find pixtool.exe. Install PIX, or pass --pixtool / set PIXTOOL to its full path.")
+
+
+def csv_has_duration(path: str) -> bool:
+    try:
+        with open(path, newline="", encoding="utf-8-sig") as f:
+            header = next(csv.reader(f), [])
+    except (OSError, StopIteration):
+        return False
+    return pick(header, DUR_PREFERENCE, contains="duration") is not None
+
+
+def export_wpix(wpix: str, pixtool: str | None, counters: str | None, refresh: bool) -> str:
+    """Export a .wpix event list to <capture>.events.csv next to it (cached), return its path."""
+    import subprocess
+    out = os.path.splitext(wpix)[0] + ".events.csv"
+    if not refresh and os.path.isfile(out) and os.path.getmtime(out) >= os.path.getmtime(wpix) \
+            and csv_has_duration(out):
+        print(f"using cached export {out} (pass --refresh to re-export)", file=sys.stderr)
+        return out
+    tool = find_pixtool(pixtool)
+    attempts = [counters] if counters else DEFAULT_COUNTER_ATTEMPTS
+    last_output = ""
+    for c in attempts:
+        cmd = [tool, "open-capture", wpix, "save-event-list", out]
+        if c:
+            cmd.append(f"--counters={c}")
+        print(f"running: {' '.join(cmd)}  (replays the capture on this GPU; can take a while)", file=sys.stderr)
+        try:
+            p = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
+        except subprocess.TimeoutExpired:
+            sys.exit("pixtool timed out after 30 minutes.")
+        last_output = (p.stdout or "") + (p.stderr or "")
+        if p.returncode == 0 and os.path.isfile(out) and csv_has_duration(out):
+            return out
+        print(f"  -> no usable timing data (exit {p.returncode}); trying next counter selection", file=sys.stderr)
+    if os.path.isfile(out):
+        print("warning: exported without a GPU duration column; report will lack timings.\n"
+              "Run `pixtool open-capture X.wpix list-counters` and pass --pix-counters with the duration counter.",
+              file=sys.stderr)
+        return out
+    sys.exit(f"pixtool failed to export {wpix}:\n{last_output.strip()[-2000:]}")
+
+
+def load(path, unit, dur_col, wpix_opts=None):
+    if path.lower().endswith(".wpix"):
+        o = wpix_opts or {}
+        path = export_wpix(path, o.get("pixtool"), o.get("counters"), o.get("refresh", False))
     with open(path, "rb") as f:
         magic = f.read(16)
     if magic.startswith(b"SQLite format 3"):
@@ -565,13 +642,17 @@ def main(argv=None):
     ap.add_argument("--queue", help="only events whose queue name contains this text")
     ap.add_argument("--unit", choices=["ns", "us", "ms"], help="override time unit of the input")
     ap.add_argument("--duration-col", help="exact duration column / counter name to use")
+    ap.add_argument("--pixtool", help=".wpix input: path to pixtool.exe (default: newest PIX install)")
+    ap.add_argument("--pix-counters", help=".wpix input: counter selection passed to pixtool --counters=")
+    ap.add_argument("--refresh", action="store_true", help=".wpix input: re-export even if a cached CSV exists")
     ap.add_argument("--min-delta-us", type=float, default=10.0, help="diff: hide changes smaller than this")
     args = ap.parse_args(argv)
+    wopts = {"pixtool": args.pixtool, "counters": args.pix_counters, "refresh": args.refresh}
 
     if args.mode == "summary":
         if len(args.inputs) != 1:
             ap.error("summary takes one input")
-        root, events, info = load(args.inputs[0], args.unit, args.duration_col)
+        root, events, info = load(args.inputs[0], args.unit, args.duration_col, wopts)
         events = filter_queue(root, events, args.queue)
         s = build_summary(root, events, info, args)
         if args.format == "json":
@@ -584,7 +665,7 @@ def main(argv=None):
             ap.error("diff takes two inputs: BEFORE AFTER")
         loaded = []
         for p in args.inputs:
-            root, events, info = load(p, args.unit, args.duration_col)
+            root, events, info = load(p, args.unit, args.duration_col, wopts)
             events = filter_queue(root, events, args.queue)
             loaded.append((root, events, info))
         d = build_diff(loaded[0], loaded[1], args)
