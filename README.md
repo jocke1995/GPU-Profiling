@@ -58,20 +58,6 @@ Captures can be confidential, so the program is built to keep them on your machi
 - The `.exe` is built by GitHub from the code in this repository (see the **Actions** tab), so
   what you download is exactly this code.
 
-The optional Claude Code workflow below is different: it lets an AI read your reports. Only use
-it with captures you're allowed to share with an AI service.
-
-## Optional: deeper analysis with Claude Code
-
-This repository is also a Claude Code skill (`SKILL.md`). It guides Claude through finding its way
-in an unfamiliar renderer, capturing with PIX, and testing optimizations one at a time.
-**This sends report contents (pass names, event names, timings) to Anthropic.** Check what your
-employer allows before using it on a project's captures.
-
-To use it, copy or link this folder to `%USERPROFILE%\.claude\skills\gpu-profiling\`.
-The skill can also use the open-source [pix-mcp](https://github.com/elliotttate/pix-mcp)
-server so that Claude can take PIX captures itself.
-
 ## For developers
 
 The program is plain Python with no dependencies (3.10+):
