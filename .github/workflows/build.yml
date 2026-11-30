@@ -1,0 +1,50 @@
+name: Build GPUFrameReport.exe
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Check the program has no network access
+        run: python tools/check_offline.py
+
+      - name: Smoke test on the example data
+        shell: bash
+        run: |
+          python scripts/frame_report.py scripts/examples/depth_before.csv --no-open
+          python scripts/frame_report.py scripts/examples/depth_before.csv scripts/examples/depth_after.csv --no-open
+          python scripts/pix_report.py summary scripts/examples/index.sqlite > /dev/null
+
+      - name: Build single-file exe
+        run: |
+          python -m pip install --upgrade pip pyinstaller
+          pyinstaller --onefile --console --name GPUFrameReport --paths scripts scripts/frame_report.py
+
+      - name: Test the exe
+        shell: bash
+        run: ./dist/GPUFrameReport.exe scripts/examples/depth_before.csv --no-open
+
+      - name: Publish as the "latest" release
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete latest --yes --cleanup-tag || true
+          gh release create latest dist/GPUFrameReport.exe \
+            --title "GPUFrameReport (latest)" \
+            --notes "Built from ${GITHUB_SHA::7}. Download GPUFrameReport.exe and drag a capture onto it." \
+            --latest

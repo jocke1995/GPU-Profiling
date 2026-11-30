@@ -4,3 +4,13 @@ __pycache__/
 profiling/
 *.wpix
 *.events.csv
+# Captures and generated files must never be committed
+*.ngfx-gputrace
+*.nsight-gputrace
+*.ngfx-capture
+*.ngfx-bincap
+*.report.html
+*.compare.html
+dist/
+build/
+*.spec

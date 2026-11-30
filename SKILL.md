@@ -5,6 +5,13 @@ description: Profile and optimize GPU/rendering performance of a DX12 PC codebas
 
 # GPU profiling (DX12 · PIX · NVIDIA)
 
+**Confidentiality first:** captures and code may be secret. Before reading capture data or
+reports, make sure the user is allowed to share them with an AI service. Never copy captures,
+exports, or reports anywhere outside the user's machine or into a git repository.
+
+For a quick report without AI, the user can drag a capture onto `GPUFrameReport.exe`
+(`scripts/frame_report.py`); it also accepts Nsight GPU Trace exports.
+
 You are helping an experienced rendering engineer profile a codebase he may not know yet.
 He knows DX12 well: skip basics, be concrete, show numbers. Never claim a cost or a bottleneck
 without a measurement from a capture; label anything else as a hypothesis.

@@ -161,11 +161,11 @@ def load_csv(path: str, unit: str | None, dur_col: str | None):
             dialect = csv.excel
         rows = list(csv.DictReader(f, dialect=dialect))
     if not rows:
-        sys.exit(f"{path}: no rows")
+        raise InputError(f"{path}: no rows")
     keys = list(rows[0].keys())
 
     col_id = pick(keys, ["globalid", "eventid", "id", "gid"])
-    col_name = pick(keys, ["name", "eventname", "description", "event"])
+    col_name = pick(keys, ["name", "eventname", "actionname", "markername", "rangename", "label", "description", "event"])
     col_type = pick(keys, ["eventtype", "type"])
     col_depth = pick(keys, ["depth", "level", "nestinglevel", "nestdepth"])
     col_parent = pick(keys, ["parentmarkerid", "parentid", "parent", "parentmarker"])
@@ -178,7 +178,7 @@ def load_csv(path: str, unit: str | None, dur_col: str | None):
     info = {"source": path, "format": "csv", "columns": keys, "duration_column": col_dur,
             "start_column": col_start, "hierarchy": None}
     if not col_name:
-        sys.exit(f"{path}: could not find an event name column in {keys}")
+        raise InputError(f"{path}: could not find an event name column in {keys}")
     if not col_dur:
         print(f"warning: {path}: no duration column found; timings will be empty. "
               f"Re-export with GPU duration counters, or pass --duration-col.", file=sys.stderr)
@@ -298,7 +298,7 @@ def load_sqlite(path: str, unit: str | None, dur_col: str | None):
     con.row_factory = sqlite3.Row
     tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     if "events" not in tables:
-        sys.exit(f"{path}: no 'events' table (tables: {sorted(tables)}). Is this a pix-mcp index?")
+        raise InputError(f"{path}: no 'events' table (tables: {sorted(tables)}). Is this a pix-mcp index?")
 
     nodes: dict[int, Node] = {}
     root = Node("<frame>")
@@ -376,7 +376,7 @@ def find_pixtool(explicit: str | None) -> str:
         def ver(p):
             return [int(x) for x in re.findall(r"\d+", os.path.basename(os.path.dirname(p)))]
         return sorted(set(found), key=ver)[-1]
-    sys.exit("Could not find pixtool.exe. Install PIX, or pass --pixtool / set PIXTOOL to its full path.")
+    raise InputError("Could not find pixtool.exe. Install PIX, or pass --pixtool / set PIXTOOL to its full path.")
 
 
 def csv_has_duration(path: str) -> bool:
@@ -407,7 +407,7 @@ def export_wpix(wpix: str, pixtool: str | None, counters: str | None, refresh: b
         try:
             p = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
         except subprocess.TimeoutExpired:
-            sys.exit("pixtool timed out after 30 minutes.")
+            raise InputError("pixtool timed out after 30 minutes.")
         last_output = (p.stdout or "") + (p.stderr or "")
         if p.returncode == 0 and os.path.isfile(out) and csv_has_duration(out):
             return out
@@ -417,18 +417,117 @@ def export_wpix(wpix: str, pixtool: str | None, counters: str | None, refresh: b
               "Run `pixtool open-capture X.wpix list-counters` and pass --pix-counters with the duration counter.",
               file=sys.stderr)
         return out
-    sys.exit(f"pixtool failed to export {wpix}:\n{last_output.strip()[-2000:]}")
+    raise InputError(f"pixtool failed to export {wpix}:\n{last_output.strip()[-2000:]}")
 
+
+# --------------------------------------------------------------------------- Nsight GPU Trace
+
+# Nsight Graphics 2026.1+ has no supported offline reader for .ngfx-gputrace files. The official
+# path is the GPU Trace "auto export", which writes tab-separated tables (some named *.xls) into
+# a folder next to the trace. We read those tables.
+NSIGHT_TABLE_EXT = (".tsv", ".xls", ".csv", ".txt")
+NSIGHT_PREFERRED = ("action", "event", "marker", "range", "stage", "workload")
+NSIGHT_MAX_BYTES = 200 * 1024 * 1024
+
+
+class InputError(Exception):
+    """A problem with the user's input that should be shown as a friendly message."""
+
+
+def is_text_table(path: str) -> bool:
+    try:
+        with open(path, "rb") as f:
+            head = f.read(4096)
+    except OSError:
+        return False
+    if head.startswith(b"\xd0\xcf\x11\xe0") or b"\x00" in head:   # real Excel / binary
+        return False
+    return b"\t" in head or b"," in head
+
+
+def table_header(path: str) -> list[str]:
+    with open(path, newline="", encoding="utf-8-sig", errors="replace") as f:
+        line = f.readline()
+    delim = "\t" if line.count("\t") >= line.count(",") else ","
+    return next(csv.reader([line], delimiter=delim), [])
+
+
+def nsight_export_dir(path: str) -> str | None:
+    if os.path.isdir(path):
+        return path
+    base = os.path.splitext(path)[0]
+    parent = os.path.dirname(os.path.abspath(path))
+    stem = os.path.basename(base)
+    cands = [base, base + "_export", base + "-export", os.path.join(parent, "export")]
+    try:
+        cands += sorted(os.path.join(parent, d) for d in os.listdir(parent)
+                        if d.startswith(stem) and os.path.isdir(os.path.join(parent, d)))
+    except OSError:
+        pass
+    for c in cands:
+        if os.path.isdir(c) and any(f.lower().endswith(NSIGHT_TABLE_EXT) for f in os.listdir(c)):
+            return c
+    return None
+
+
+def pick_nsight_table(folder: str) -> str:
+    scored = []
+    for root, _, files in os.walk(folder):
+        for fn in files:
+            p = os.path.join(root, fn)
+            if not fn.lower().endswith(NSIGHT_TABLE_EXT) or not is_text_table(p):
+                continue
+            hdr = table_header(p)
+            has_name = pick(hdr, ["name", "actionname", "markername", "rangename", "eventname", "label"]) is not None
+            has_dur = pick(hdr, DUR_PREFERENCE, contains="duration") is not None
+            if not (has_name and has_dur):
+                continue
+            size = os.path.getsize(p)
+            score = (size <= NSIGHT_MAX_BYTES,
+                     any(k in fn.lower() for k in NSIGHT_PREFERRED),
+                     pick(hdr, ["depth", "level", "parentid", "parent"]) is not None,
+                     -size)
+            scored.append((score, p))
+    if not scored:
+        raise InputError(f"No table with event names and durations found in {folder}.")
+    return max(scored)[1]
+
+
+def resolve_nsight(path: str) -> str:
+    folder = nsight_export_dir(path)
+    if folder is None:
+        raise InputError(
+            "This Nsight GPU Trace has no exported data next to it.\n"
+            "Nsight Graphics files can't be read directly by other programs. In Nsight Graphics,\n"
+            "enable 'Auto Export' in the GPU Trace settings and capture again (or export the\n"
+            "trace from the GPU Trace view), then drop the trace or the export folder here.")
+    return pick_nsight_table(folder)
+
+
+# --------------------------------------------------------------------------- dispatch
 
 def load(path, unit, dur_col, wpix_opts=None):
-    if path.lower().endswith(".wpix"):
+    low = path.lower()
+    fmt = None
+    if low.endswith(".wpix"):
         o = wpix_opts or {}
         path = export_wpix(path, o.get("pixtool"), o.get("counters"), o.get("refresh", False))
+        fmt = "PIX capture"
+    elif low.endswith((".ngfx-gputrace", ".nsight-gputrace")) or os.path.isdir(path):
+        path = resolve_nsight(path)
+        fmt = "Nsight GPU Trace export"
+    elif low.endswith((".ngfx-capture", ".ngfx-bincap", ".ngfx-gfxcap")):
+        raise InputError("This is an Nsight Graphics *frame capture*, which has no timing data.\n"
+                         "Use a GPU Trace instead (Nsight Graphics > GPU Trace Profiler, with Auto Export on).")
     with open(path, "rb") as f:
         magic = f.read(16)
     if magic.startswith(b"SQLite format 3"):
-        return load_sqlite(path, unit, dur_col)
-    return load_csv(path, unit, dur_col)
+        root, events, info = load_sqlite(path, unit, dur_col)
+    else:
+        root, events, info = load_csv(path, unit, dur_col)
+    if fmt:
+        info["format"] = f"{fmt} ({info['format']})"
+    return root, events, info
 
 
 # --------------------------------------------------------------------------- analysis
@@ -677,4 +776,7 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except InputError as e:
+        sys.exit(f"error: {e}")
